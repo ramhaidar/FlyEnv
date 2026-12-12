@@ -125,7 +125,7 @@
     "test:release-candidate-promotion": "tsx --test scripts/release-candidate-promotion-test.ts",
     "test:release-candidate-stage": "tsx --test scripts/release-candidate-stage-test.ts",
     "test:release-candidate-final-writer": "tsx --test scripts/release-candidate-final-writer-cli-test.ts",
-    "test:release-tooling": "tsx --test scripts/release-candidate-metadata-test.ts scripts/release-candidate-promotion-test.ts scripts/release-candidate-stage-test.ts scripts/release-candidate-final-writer-cli-test.ts scripts/release-remote-verify-test.ts scripts/community-publish-workflow-test.ts",
+    "test:release-tooling": "tsx --test scripts/release-candidate-metadata-test.ts scripts/release-candidate-promotion-test.ts scripts/release-candidate-stage-test.ts scripts/release-candidate-final-writer-cli-test.ts scripts/release-remote-verify-test.ts scripts/community-publish-workflow-test.ts scripts/community-release-writer-test.ts",
     "test:dns-network": "tsx --test --test-force-exit scripts/dns-network-test.ts",
     "test:repo-layout": "tsx --test scripts/repository-layout-test.ts",
     "test:upstream-sync": "tsx --test scripts/upstream-sync-test.ts",

@@ -253,7 +253,9 @@ test('replace mode is scoped to the published v4.21.2 release only', () => {
   assert.match(moveRun, /INPUT_EXPECTED_TAG_COMMIT/, 'the tag moves only from the approved old commit')
   assert.match(moveRun, /force=true/)
   const stageRun = String(steps[indexOf('Stage the replacement assets in the retired draft')].run)
-  assert.ok(stageRun.indexOf('--method DELETE') < stageRun.indexOf('gh release upload'), 'old assets leave before new ones upload')
+  assert.ok(stageRun.indexOf('--method DELETE') < stageRun.indexOf('--data-binary'), 'old assets leave before new ones upload')
+  assert.ok(stageRun.includes('/releases/assets/${asset_id}'), 'individual asset deletion uses the documented releases/assets/<id> route')
+  assert.ok(!stageRun.includes('releases/${INPUT_REPLACE_ID}/assets/${asset_id}'), 'the invalid release-scoped delete route is gone')
 })
 
 test('a release is never overwritten', () => {
@@ -271,7 +273,8 @@ test('the draft is published only after the remote asset set and digests verify'
   assert.match(verifyRun, /release-remote-verify\.mjs/)
   assert.match(verifyRun, /--remote-assets remote-assets\.json/)
   assert.doesNotMatch(verifyRun, /awk/, 'the checksum file must never be looked up inside itself')
-  assert.match(String(steps[publishIndex].run), /--draft=false/)
+  assert.match(String(steps[publishIndex].run), /-F draft=false/)
+  assert.match(String(steps[publishIndex].run), /releases\/\$\{RELEASE_ID\}/)
 })
 
 test('the first release can be marked a pre-release', () => {

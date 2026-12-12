@@ -1227,8 +1227,17 @@ jobs:
           while IFS= read -r name; do
             args+=("release-stage/${name}")
           done < upload-list.txt
-          gh release create "${RELEASE_TAG}" "${args[@]}"
-          echo "release_id=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq '.id')" >> "${GITHUB_OUTPUT}"
+          # A draft release is not resolvable by tag; take the numeric ID from the
+          # creation response URL and use it for every later draft operation.
+          release_url="$(gh release create "${RELEASE_TAG}" "${args[@]}")"
+          release_id="${release_url##*/}"
+          case "${release_id}" in
+            ''|*[!0-9]*)
+              echo "::error::could not read the draft release ID from the creation response: ${release_url}"
+              exit 1
+              ;;
+          esac
+          echo "release_id=${release_id}" >> "${GITHUB_OUTPUT}"
 
       - name: Stage the replacement assets in the retired draft
         if: ${{ inputs.mode == 'replace' }}
@@ -1236,18 +1245,45 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_REPLACE_ID: ${{ inputs.replace_release_id }}
+          SOURCE_COMMIT: ${{ steps.identity.outputs.source_commit }}
           PRERELEASE: ${{ inputs.prerelease }}
         run: |
           export GH_REPO="${GITHUB_REPOSITORY}"
-          for asset_id in $(gh api "repos/${GITHUB_REPOSITORY}/releases/${INPUT_REPLACE_ID}/assets" --paginate --jq '.[].id'); do
-            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${INPUT_REPLACE_ID}/assets/${asset_id}"
-            echo "removed old asset ${asset_id} from the retired draft"
-          done
+          # Rollback/recovery by phase: deletions and uploads happen only inside this
+          # draft, so nothing is public while staging. If a step stops midway, re-read
+          # the live inventory and resume ID-based staging (assets already matching the
+          # stage are kept or re-uploaded only after removal). To roll back instead,
+          # restore the original tag and verified original assets while still draft per
+          # the backup ROLLBACK.md, verify, then republish; never publish original
+          # bytes under the new tag. Individual asset deletion is
+          # DELETE releases/assets/<asset_id>; the release-scoped path is list-only.
+          inventory_file="$(mktemp)"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/releases/${INPUT_REPLACE_ID}/assets" --paginate --jq '.[] | [.id, .name] | @tsv' > "${inventory_file}"; then
+            echo "::error::could not list the retired draft assets; refusing to delete anything"
+            exit 1
+          fi
+          cut -f2 "${inventory_file}" > "${inventory_file}.names"
+          if ! diff <(LC_ALL=C sort upload-list.txt) <(LC_ALL=C sort "${inventory_file}.names") > /dev/null; then
+            echo "::error::retired draft asset inventory does not match the verified old set; refusing to modify it"
+            exit 1
+          fi
+          while IFS=$'\t' read -r asset_id asset_name; do
+            gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+            echo "removed old asset ${asset_id} (${asset_name}) from the retired draft"
+          done < "${inventory_file}"
+          upload_url="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${INPUT_REPLACE_ID}" --jq '.upload_url')"
+          upload_base="${upload_url%%\{*}"
           while IFS= read -r name; do
-            gh release upload "${RELEASE_TAG}" "release-stage/${name}"
+            encoded_name="$(jq -jn --arg n "${name}" '$n | @uri')"
+            http_code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" -H "Content-Type: application/octet-stream" --data-binary @"release-stage/${name}" "${upload_base}?name=${encoded_name}")"
+            if [ "${http_code}" != "201" ]; then
+              echo "::error::upload of ${name} returned HTTP ${http_code}"
+              exit 1
+            fi
+            echo "uploaded ${name} to the retired draft"
           done < upload-list.txt
-          gh release edit "${RELEASE_TAG}" --title "EnvHarbor Community ${RELEASE_VERSION}" --notes-file release-body.md
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${INPUT_REPLACE_ID}" -F prerelease="${PRERELEASE}"
+          jq -n --arg title "EnvHarbor Community ${RELEASE_VERSION}" --arg target "${SOURCE_COMMIT}" --argjson prerelease "${PRERELEASE}" --rawfile body release-body.md '{title: $title, body: $body, target_commitish: $target, prerelease: $prerelease}' > replace-payload.json
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${INPUT_REPLACE_ID}" --input replace-payload.json
           echo "replacement assets staged in the retired draft"
 
       - name: Verify the remote asset set and digests
@@ -1264,15 +1300,16 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.mode == 'replace' && inputs.replace_release_id || steps.create-draft.outputs.release_id }}
         run: |
           export GH_REPO="${GITHUB_REPOSITORY}"
-          gh release edit "${RELEASE_TAG}" --draft=false
-          is_draft="$(gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft')"
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false
+          is_draft="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.draft')"
           if [ "${is_draft}" != "false" ]; then
-            echo "::error::release ${RELEASE_TAG} is still a draft after publishing"
+            echo "::error::release ${RELEASE_ID} is still a draft after publishing"
             exit 1
           fi
-          echo "release ${RELEASE_TAG} published"
+          echo "release ${RELEASE_ID} published"
 
       - name: Upload the evidence records for this run
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
